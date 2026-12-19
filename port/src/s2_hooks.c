@@ -1428,7 +1428,7 @@ static uint8_t *s2_records(void)
                 memcpy(r + l * 300u + 0x3c + k * 4u, "MIL", 4);
                 memcpy(r + l * 300u + 0xb4 + k * 4u, &row, 4);
             }
-        f = os_fopen("openscreamer.s2records", "rb");
+        f = os_game() == 3 ? NULL : os_fopen("openscreamer.s2records", "rb");
         if (f) {
             uint8_t *in = malloc(S2_REC_SIZE);
             if (in && fread(mark, 1, 8, f) == 8 && !memcmp(mark, "OS2REC1", 8) && fread(in, 1, S2_REC_SIZE, f) == S2_REC_SIZE) memcpy(r, in, S2_REC_SIZE);
@@ -1596,8 +1596,12 @@ int s2_race_start(int track, int condition, int ncars, const int *team, const in
        (0.5 + i * 0.005) to the power 50 / rate), the game's data tables */
     F32(0x112e20) = 0.8f;
     s2_ease_tables();
-    s2_dtr("build/dec/GAME/CARS.DTR", "CAR_PARAMS", 0x11c600, 0x58, 0x58);
-    s2_dtr("build/dec/GAME/MISC.DTR", "SKILLS", 0x11f0f4, 0x1c, 0x1c);
+    const int car_rows = s2_dtr("build/dec/GAME/CARS.DTR", "CAR_PARAMS", 0x11c600, 0x58, 0x58);
+    const int skill_rows = s2_dtr("build/dec/GAME/MISC.DTR", "SKILLS", 0x11f0f4, 0x1c, 0x1c);
+    if (os_game() == 3 && (car_rows < 5 || skill_rows < 3)) {
+        fprintf(stderr, "Screamer Rally: missing car parameters or opponent skills\n");
+        return 0;
+    }
     s2_dtr("build/dec/GAME/CRUSC.DTR", "CRUSCOTTI", 0x1242b4, 0x58, 0x58);        /* the dashboards (0x2ddea) */
     s2_dtr("build/dec/GAME/MISC.DTR", "DAMAGES", 0x11cce0, 4, 4);
     /* the track's (0x2ef4e): TRACK_DATA, and its six road kinds filed under their numbers */

@@ -19,6 +19,7 @@
  */
 
 #include <SDL.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -174,7 +175,7 @@ static uint8_t pal_near(uint32_t rgb)
     const unsigned h = (rgb * 2654435761u) >> 26;
     if (ok[h] && seen[h] == rgb) return gives[h];
     const int r = (int)(rgb >> 16 & 255), g = (int)(rgb >> 8 & 255), b = (int)(rgb & 255);
-    long best = 1L << 40; int at = 0;
+    long best = LONG_MAX; int at = 0;
     for (int i = 0; i < 256; i++) {
         const long dr = (long)(g_pal[i] >> 16 & 255) - r, dg = (long)(g_pal[i] >> 8 & 255) - g, db = (long)(g_pal[i] & 255) - b;
         const long d = dr * dr + dg * dg + db * db;
@@ -574,7 +575,7 @@ static void res_init(void)
     hi = 0;                                  /* MISTER: there is no high resolution -- the machine cannot fill it */
 #endif
     if (hi) { g_tall = 0; wide = 0; }
-    if (wide) {
+    if (wide && os_game() != 3) {
         /* (the high set's flat artwork must be there) */
         static const char *need[] = {
             "build/dec/GAME/GAMEH.FNT", "build/dec/GAME/GAMEH.SPR", "build/dec/GAME/IMPLET_H.PKC",
@@ -601,7 +602,7 @@ static void res_init(void)
         static const char *need2[] = { "build/dec/MAP1H01/MAP1.UNR" };       /* Screamer 2, as far as it goes */
         const char **list = os_game() == 2 ? need2 : need;
         size_t nlist = os_game() == 2 ? sizeof need2 / sizeof need2[0] : sizeof need / sizeof need[0];
-        for (size_t i = 0; i < nlist; i++)
+        for (size_t i = 0; os_game() != 3 && i < nlist; i++)
             if (!os_exists(list[i]) || getenv("OS_RES_TESTFAIL")) {      /* the second: a test of the fall-back */
                 if (getenv("OS_RES")) unsetenv("OS_RES");
                 res_fail("its files are not there");
@@ -696,7 +697,7 @@ static void sky_paint(const float yaw, const float pitch, const float roll,
     }
     if (!s->pix) {
         /* no backdrop (Screamer 2: indoors, or the condition without one): the clear colour */
-        const uint8_t clear = os_game() == 2 && g_ground_colour >= 0 ? (uint8_t)g_ground_colour : pal_near(COL_SKY_FALLBACK);
+        const uint8_t clear = os_game() != 1 && g_ground_colour >= 0 ? (uint8_t)g_ground_colour : pal_near(COL_SKY_FALLBACK);
         memset(fb, clear, FB_BYTES);
         return;
     }
@@ -982,12 +983,12 @@ static int32_t rd32(const uint8_t *p)
 }
 
 static int mlb_read(const char *path, int base);
-static void mlb_load(const char *path)
+static int mlb_load(const char *path)
 {
     memset(g_mat, 0, sizeof g_mat);
     g_nmat = 0;
     g_env_mat = -1;
-    mlb_read(path, 0);
+    return mlb_read(path, 0);
 }
 
 /* ANOTHER material library after the ones there are (Screamer 2: each car has its own;
@@ -1057,20 +1058,22 @@ static int mlb_read(const char *path, int base)
     return 1;
 }
 
-static void pal_load(const char *path)
+static int pal_load(const char *path)
 {
     for (int i = 0; i < 256; i++) g_pal[i] = 0xFF000000u;
     FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "note: no palette at %s\n", path); return; }
+    if (!f) { fprintf(stderr, "note: no palette at %s\n", path); return 0; }
     /* 6-bit VGA DAC values (0..63), so scale by 4 */
     unsigned char b[768];
-    if (fread(b, 1, sizeof b, f) == sizeof b)
+    const int ok = fread(b, 1, sizeof b, f) == sizeof b;
+    if (ok)
         for (int i = 0; i < 256; i++)
             g_pal[i] = 0xFF000000u
                      | ((uint32_t)(b[3*i]     * 4) << 16)
                      | ((uint32_t)(b[3*i + 1] * 4) << 8)
                      |  (uint32_t)(b[3*i + 2] * 4);
     fclose(f);
+    return ok;
 }
 
 /* --------------------------------------------------------------- rasteriser */
@@ -2492,7 +2495,7 @@ static void s2_env_slide(const camera *cam);
 static void render_frame(const camera *cam, const sky *s)
 {
     g_tiemark = getenv("OS_TIEMARK") != NULL;           /* a test: pixels won on a tie of depth in magenta */
-    if (os_game() == 2) { s2_dark_make(); s2_env_slide(cam); }
+    if (os_game() != 1) { s2_dark_make(); s2_env_slide(cam); }
 #ifdef MISTER_HYBRID
     /*
      * MISTER: HOW FAR IS DRAWN FOLLOWS THE TIME THERE IS.  A picture has one
@@ -2803,7 +2806,7 @@ static void under_index(void)
                 int kx = ((int)so->x + 0x100000) >> 13, ky = ((int)so->y + 0x100000) >> 13;
                 if (kx < 0 || kx > 255 || ky < 0 || ky > 255) continue;
                 /* SCREAMER 2: the cell whose list the piece is IN, as the game walks them (0x28ce6) */
-                if (os_game() == 2) { kx = so->cell & 255; ky = so->cell >> 8; }
+                if (os_game() != 1) { kx = so->cell & 255; ky = so->cell >> 8; }
                 if (!pass) cell_first[ky * 256 + kx + 1]++;
                 else cell_obj[cell_first[ky * 256 + kx]++] = o;
             }
@@ -3181,6 +3184,7 @@ static int      g_s2_on;                 /* the game's own race routines are run
 static struct { float sum[2], last[3]; int have; } g_s2_slide[S2_CARS];
 static void s2_env_slide(const camera *cam)
 {
+    if (!g_s2_on) return;
     const float k = s2_env_rate();
     const float cyw = cosf(cam->yaw), syw = sinf(cam->yaw), cp = cosf(cam->pitch), sp = sinf(cam->pitch);
     const float rx = syw, ry = -cyw;                            /* the camera's right and up, as draw_object's */
@@ -3368,12 +3372,46 @@ static float g_s2_end_t;
 static int   g_s2_end_sel, g_s2_track;
 
 static void volumes_apply(float fade);
-static void s2_attract_start(void);
-static void s2_race_begin(int track, const char *gfxdir)
+static int load_car_assets(mesh *m, int team, int look, int model)
 {
+    char file[64];
+    snprintf(file, sizeof file, "build/dec/CARS%d%d1/AUTO%d.MLB", team + 1, look, model + 1);
+    const int base = mlb_add(file);
+    snprintf(file, sizeof file, "build/dec/CARS%d%d1/AUTO%d.3DX", team + 1, look, model + 1);
+    if (base < 0 || mesh_load(m, file) != 0) {
+        fprintf(stderr, "note: no car at %s\n", file);
+        return 0;
+    }
+    mesh_rebase(m, base);
+    return 1;
+}
+
+static void rally_preview_car(const path *r)
+{
+    const char *selected = getenv("OS_CAR");
+    const int model = selected ? atoi(selected) : 0;
+    static mesh car;
+    if (model < 0 || model >= 5 || !load_car_assets(&car, 0, g_s2_cond & 1, model)) return;
+
+    scene_object *o = &g_car[g_ncar++];
+    o->m = &car;
+    o->x = r->p[4][0];
+    o->y = r->p[4][1];
+    o->z = r->p[4][2];
+    surface_z(o->x, o->y, o->z, &o->z);
+    o->yaw = atan2f(r->p[5][1] - o->y, r->p[5][0] - o->x) + (float)M_PI * 0.5f;
+    o->phase = -1;
+    o->radius = mesh_reach(&car);
+    printf("Screamer Rally: loaded AUTO%d for the track preview\n", model + 1);
+}
+
+static void s2_attract_start(void);
+static int s2_race_begin(int track, const char *gfxdir)
+{
+    const int rally = os_game() == 3;
     if (getenv("OS_LAPS")) s2_laps = atoi(getenv("OS_LAPS")) > 0 ? atoi(getenv("OS_LAPS")) : 3;
     g_s2_track = track; g_s2_end_t = 0.0f; g_s2_end_sel = 0;
-    s2_attract_start();
+    if (!rally) s2_attract_start();
     /* the cars as the menu gives them (0x339e7): the player's team (0 until there is a menu)
        and its car -- every team's choice starts as car 1 (0x32d53) -- and the others the
        next teams and the next cars round, of four */
@@ -3386,7 +3424,8 @@ static void s2_race_begin(int track, const char *gfxdir)
     if (n < 1 || n > S2_CARS) n = S2_CARS;
     /* the kind of game (0x339e7): time attack is the player and the ghost, by day; a free
        run the player alone */
-    if (getenv("OS_S2GAME")) s2_mode = atoi(getenv("OS_S2GAME"));
+    if (rally) s2_mode = 1;
+    else if (getenv("OS_S2GAME")) s2_mode = atoi(getenv("OS_S2GAME"));
     if (getenv("OS_S2GHOST")) s2_ghost_on = atoi(getenv("OS_S2GHOST")) != 0;
     if (s2_mode == 4) n = 2;
     if (s2_mode == 8) n = 1;
@@ -3408,14 +3447,19 @@ static void s2_race_begin(int track, const char *gfxdir)
             if (ok) { n = cnt; for (int t = 0; t < cnt; t++) { team[t] = tm[t]; model[t] = md[t]; } }
         }
     }
-    s2_attack_plan(track, team, model);
+    if (rally) {
+        const int selected = getenv("OS_CAR") ? atoi(getenv("OS_CAR")) : 0;
+        if (selected < 0 || selected >= 5) {
+            fprintf(stderr, "Screamer Rally: OS_CAR must be in the range 0-4\n");
+            return 0;
+        }
+        for (int t = 0; t < n; t++) {
+            team[t] = 0;
+            model[t] = (selected + t) % 5;
+        }
+    } else s2_attack_plan(track, team, model);
     for (int t = 0; t < n && g_ncar < MAX_CARS; t++) {
-        char file[600];
-        snprintf(file, sizeof file, "build/dec/CARS%d%d1/AUTO%d.MLB", team[t] + 1, g_s2_cond & 1, model[t] + 1);
-        const int base = mlb_add(file);
-        snprintf(file, sizeof file, "build/dec/CARS%d%d1/AUTO%d.3DX", team[t] + 1, g_s2_cond & 1, model[t] + 1);
-        if (base < 0 || mesh_load(&g_s2_car[t], file) != 0) { fprintf(stderr, "note: no car at %s\n", file); return; }
-        mesh_rebase(&g_s2_car[t], base);
+        if (!load_car_assets(&g_s2_car[t], team[t], g_s2_cond & 1, model[t])) return 0;
         if (getenv("OS_S2WHEELS")) printf("s2 model %d: wheelbase %.0f (front %.0f, rear %.0f), half track %.0f\n", t, g_s2_car[t].wheelbase, g_s2_car[t].axle_front, g_s2_car[t].axle_rear, g_s2_car[t].track_half);
         scene_object *o = &g_car[g_ncar++];
         memset(o, 0, sizeof *o);
@@ -3515,7 +3559,7 @@ static void s2_race_begin(int track, const char *gfxdir)
     s2_sound_start(track);
     volumes_apply(1.0f);
     if (os_once(2)) atexit(snd_close);
-    if (!s2_race_start(track, g_s2_cond, n, team, model)) { fprintf(stderr, "screamer 2: the race did not start\n"); return; }
+    if (!s2_race_start(track, g_s2_cond, n, team, model)) return 0;
     g_s2_on = n;
     if (getenv("OS_S2MIRROR")) g_s2_mirror_on = atoi(getenv("OS_S2MIRROR")) != 0;
     s2_mirror_set(g_s2_mirror_on);
@@ -3523,6 +3567,7 @@ static void s2_race_begin(int track, const char *gfxdir)
     g_s2_mir_was_ok = g_s2_mir_is_ok = 0;
     s2_hud_load();
     s2_race_read(); s2_race_read();
+    return 1;
 }
 
 /*
@@ -6123,14 +6168,14 @@ static void hud_load(void)
     FILE *f = fopen(res_name(g_fnt_file), "rb");
     if (f) {
         int n = fgetc(f) + 1;
-        if (os_game() == 2) n--;                        /* (Screamer 2's first byte is the number itself: nine) */
+        if (os_game() != 1) n--;                        /* (Screamer 2's first byte is the number itself: nine) */
         if (n > 0 && n <= FONTS_MAX) {
             for (int i = 0; i < n; i++) {
                 int32_t h[3];
                 if (fread(h, 4, 3, f) != 3) { n = 0; break; }
                 /* SCREAMER 2: a fourth number (19 for a font 18 rows high: unread) and the
                    picture's name, 16 letters, after the three */
-                if (os_game() == 2) { char more[20]; if (fread(more, 1, 20, f) != 20) { n = 0; break; } }
+                if (os_game() != 1) { char more[20]; if (fread(more, 1, 20, f) != 20) { n = 0; break; } }
                 g_font[i].rows = h[0]; g_font[i].height = h[0] / g_s; g_font[i].first = h[1]; g_font[i].count = h[2];
             }
             for (int i = 0; i < n; i++) {
@@ -6166,7 +6211,7 @@ static void hud_load(void)
             g_text[i][strcspn(g_text[i], "\r\n")] = 0;
         fclose(f);
     }
-    if (os_game() != 2) {                    /* (Screamer's race screen's pictures: Screamer 2 has none of them) */
+    if (os_game() == 1) {                    /* Screamer's race screen artwork */
         g_have_implet = pkc_load("build/dec/GAME/IMPLET_L.PKC", g_implet);
         g_have_cdfront = pkc_load("build/dec/GAME/CDFRONTL.PKC", g_cdfront);
         g_have_impres = pkc_load("build/dec/GAME/IMPRES_L.PKC", g_impres);
@@ -6550,15 +6595,16 @@ static int text_lines(const char *file, char out[][40], int max);
 
 static void s2_hud_load(void)
 {
+    g_fnt_file = "build/dec/GAME1/GAMEL.FNT";
+    g_spr_file = "build/dec/GAME1/GAMEL.SPR";
+    hud_load();
+    if (os_game() == 3) return;
     {
         static char str[260][40];
         const int n = text_lines("build/dec/LOCAL/STRINGS.TXT", str, 260);
         for (int i = 0; i + 3 < n; i++)
             if (!strcmp(str[i], "CONDOR")) { for (int k = 0; k < 4; k++) snprintf(g_s2_team[k], sizeof g_s2_team[k], "%s", str[i + k]); break; }
     }
-    g_fnt_file = "build/dec/GAME1/GAMEL.FNT";
-    g_spr_file = "build/dec/GAME1/GAMEL.SPR";
-    hud_load();
     FILE *f = fopen("build/dec/LOCAL/GAME.TXT", "r");
     if (f) {
         char line[128];
@@ -6680,9 +6726,11 @@ static void s2_dash_draw(const s2_hud_state *h)
        pixels at its upper edge -- the port leaves black: its own) */
     if (g_vh < FB_H) memset(fb + g_vh * FB_W, pal_near(0), (size_t)((FB_H - g_vh) * FB_W));
     if (g_s2_cock_ok) pkc_draw(g_s2_cock);
-    const int gear = h->gear < 0 ? 0 : h->gear > 4 ? 4 : h->gear;
-    if (s2_screen_hi()) hud_sprite_px(r[12 + gear * 2], r[13 + gear * 2], h->dash * 5 + 0x46 + gear);
-    else hud_sprite_draw(r[12 + gear * 2] / 2, r[13 + gear * 2] / 2, h->dash * 5 + 0x46 + gear);
+    if (os_game() == 2) {
+        const int gear = h->gear < 0 ? 0 : h->gear > 4 ? 4 : h->gear;
+        if (s2_screen_hi()) hud_sprite_px(r[12 + gear * 2], r[13 + gear * 2], h->dash * 5 + 0x46 + gear);
+        else hud_sprite_draw(r[12 + gear * 2] / 2, r[13 + gear * 2] / 2, h->dash * 5 + 0x46 + gear);
+    }
     s2_dash_needle(r + 1, r[6] ? g_s2_dial_speed / (float)r[6] : 0.0f);
     s2_dash_needle(r + 7, g_s2_dial_revs);
 }
@@ -6913,6 +6961,81 @@ static int s2_pause_key(SDL_Keycode k)
         return pick == 3 || pick == 1;
     }
     return 0;
+}
+
+static void rally_hud_bar(int x, int y, int w, int h, uint8_t colour)
+{
+    for (int row = y * g_s; row < (y + h) * g_s; row++)
+        dash_line(x * g_s, row, (x + w) * g_s - 1, row, colour);
+}
+
+static void rally_place_meter(const s2_hud_state *h)
+{
+    static const uint32_t colours[S2_CARS] = { 0xff6666, 0x66ccff, 0xffcc44, 0x66dd88 };
+    const int player = s2_player();
+    int marker_x[S2_CARS], marker_row[S2_CARS], count = 0;
+
+    s2_dark_box(116, 8, 88, 30);
+    rally_hud_bar(120, 17, 81, 1, pal_near(0xa0a0a0));
+    rally_hud_bar(159, 11, 3, 6, pal_near(0xffffff));
+    for (int i = 0; i < h->ncars && i < S2_CARS; i++) {
+        if (i == player) continue;
+        const int x = 160 - (int)roundf(h->ahead[i] * 38.0f);
+        const uint8_t colour = pal_near(colours[i]);
+        int row = 0;
+        /* Keep nearby triangles visible while retaining their position on the meter. */
+        for (int j = 0; j < count; j++)
+            if (abs(x - marker_x[j]) < 5 && row <= marker_row[j]) row = marker_row[j] + 1;
+        marker_x[count] = x;
+        marker_row[count++] = row;
+        for (int half = 0; half < 3; half++)
+            rally_hud_bar(x - half, 19 + row * 4 + half, half * 2 + 1, 1, colour);
+    }
+}
+
+static void rally_hud_draw(int paused)
+{
+    s2_hud_state h;
+    char text[64], time[24];
+    s2_hud(&h);
+    if (h.view == 6) {
+        g_s2_dial_speed = h.speed * 1.513f;
+        g_s2_dial_revs = h.revs;
+        LAY_BOT();
+        s2_dash_draw(&h);
+    }
+    LAY_TOP();
+    s2_dark_box(8, 8, 104, 44);
+    s2_dark_box(208, 8, 104, 34);
+    snprintf(text, sizeof text, "LAP %d OF %d", h.lap, h.laps);
+    s2_text(14, 11, text, 3, 1, 0);
+    s2_clock(time, sizeof time, h.this_lap);
+    s2_text(14, 21, "THIS LAP", 3, 1, 0);
+    s2_text(64, 21, time, 3, 1, 0);
+    s2_text(14, 31, "BEST LAP", 3, 1, 0);
+    s2_text(64, 31, h.best_lap + 1, 3, 1, 0);
+    s2_clock(time, sizeof time, h.total);
+    s2_text(14, 41, "TOTAL", 3, 1, 0);
+    s2_text(64, 41, time, 3, 1, 0);
+    snprintf(text, sizeof text, "POSITION %d OF %d", h.position, h.ncars);
+    s2_text(214, 11, text, 3, 1, 0);
+    snprintf(text, sizeof text, "%d KM/H   GEAR %d", (int)(h.speed * 1.513f), h.gear);
+    s2_text(214, 21, text, 3, 1, 0);
+    const int rev_width = (int)(92.0f * fminf(1.0f, fmaxf(0.0f, h.revs)));
+    rally_hud_bar(214, 34, 92, 3, pal_near(0x505050));
+    if (rev_width > 0) rally_hud_bar(214, 34, rev_width, 3, pal_near(0xffcc44));
+
+    if (h.ncars > 1 && !h.finished) rally_place_meter(&h);
+
+    const char *message = paused ? "PAUSED" : h.finished ? "FINISHED" :
+                          h.clock < 3.0f ? text : h.clock < 4.0f ? "GO" :
+                          h.wrong_way ? "WRONG WAY" : NULL;
+    if (h.clock < 3.0f) snprintf(text, sizeof text, "%d", 3 - (int)h.clock);
+    if (message) {
+        s2_dark_box(84, 76, 152, 40);
+        s2_text_centred(82, message, 0, 1, 1);
+        if (h.finished) s2_text_centred(103, "ENTER  RACE AGAIN     ESC  EXIT", 3, 1, 0);
+    }
 }
 
 static void s2_hud_draw(float dt)
@@ -10414,7 +10537,7 @@ void s2m_scene_load(const char *cont, const char *name)
         for (int t = 0; t < 256; t++) if (count[t]) printf(" routine %d x%d", t, count[t]);
         printf("\n");
     }
-    g_s2m_have_scene = scene_load(&g_s2m_scene, dir, n) > 0;
+    g_s2m_have_scene = scene_load(&g_s2m_scene, dir, n, "") > 0;
     snprintf(file, sizeof file, "%s/MAP%d.BCK", dir, n);
     if (g_s2m_have_sky) { free(g_s2m_sky.pix); g_s2m_sky.pix = NULL; }
     g_s2m_have_sky = sky_load(&g_s2m_sky, file) == 0;
@@ -10970,8 +11093,10 @@ static int s2_menu(void)
 static int session(int argc, char **argv)
 {
     g_argv = argv; g_argc = argc;
+    const int rally = os_game() == 3;
     g_dev = os_dev();
     res_init();
+    char rally_dir[64];
     /*
      * With no arguments: the menu.  It hands over to the race by starting the
      * program again with the track on the command line and the car in OS_CAR
@@ -11003,7 +11128,7 @@ static int session(int argc, char **argv)
         os_next(3, dir, num);
         return 0;
     }
-    if (argc < 2) {
+    if (argc < 2 && !rally) {
         int track = 1, car = 0;
         int what = 0;
         if (getenv("OS_CYCLETEST")) {            /* a test: menu -> race -> menu ... n times, then how much memory is held */
@@ -11047,14 +11172,23 @@ static int session(int argc, char **argv)
     }
     const char *data  = (argc > 1) ? argv[1] : "build/dec/MAP1";
     int track         = (argc > 2) ? atoi(argv[2]) : 1;
+    if (rally) {
+        if (argc < 2 && getenv("OS_TRACK")) track = atoi(getenv("OS_TRACK"));
+        if (track < 1 || track > 7) {
+            fprintf(stderr, "Screamer Rally: track must be in the range 1-7\n");
+            return 1;
+        }
+        snprintf(rally_dir, sizeof rally_dir, "build/dec/MAP%d", track);
+        data = rally_dir;
+    }
     if (getenv("OS_MODE"))                       /* cones | slalom */
         g_mode = !strcmp(getenv("OS_MODE"), "cones") ? MODE_CONES
                : !strcmp(getenv("OS_MODE"), "slalom") ? MODE_SLALOM
                : !strcmp(getenv("OS_MODE"), "attack") ? MODE_ATTACK : 1;
     /* 0x2a264: the lap to beat is the track's record -- in the normal game and
        the championship; the special modes get 0 */
-    save_load();
-    g_intro = getenv("OS_INTRO") != NULL;
+    if (!rally) save_load();
+    g_intro = !rally && getenv("OS_INTRO") != NULL;
     if (g_intro) {                               /* 0x27710: mode 0x100, no options, LOGOL.SPR for sprites */
         g_mode = 1;
         g_spr_file = "build/dec/GRAF/LOGOL.SPR";
@@ -11073,8 +11207,16 @@ static int session(int argc, char **argv)
     float cam_height  = (argc > 6) ? (float)atof(argv[6]) : 600.0f;
     if (argc > 7) g_layer = atoi(argv[7]);
     char gfxdir[512];
+    const char *detail_suffix = "";
     snprintf(gfxdir, sizeof gfxdir, "build/dec/MAP%d%c", track, g_s == 2 && g_yd == 1 ? 'H' : 'L');     /* (a wide picture has the low set's tracks) */
-    if (os_game() == 2) {
+    if (rally) {
+        snprintf(gfxdir, sizeof gfxdir, "build/dec/MAP%d1", track);
+        const char *set = getenv("OS_S2SET");
+        detail_suffix = set && (*set == 'L' || *set == 'l') ? "L" : "H";
+        g_s2_cond = getenv("OS_COND") ? atoi(getenv("OS_COND")) : 0;
+        if (g_s2_cond < 0 || g_s2_cond > 2 || (g_s2_cond == 1 && track == 7)) g_s2_cond = 0;
+        printf("Screamer Rally track %d (detail %s, condition %d)\n", track, detail_suffix, g_s2_cond);
+    } else if (os_game() == 2) {
         /* SCREAMER 2: MAP<track><L|H><look><colours> (0x2e676).  The look is the track's
            condition & 1 (see g_s2_cond; tracks 5 and 7 have look 0 only); colours 1 = 256.
            OS_COND=0..2 until there is a menu to choose it. */
@@ -11114,15 +11256,18 @@ static int session(int argc, char **argv)
 
     sky sk = { 0, 0, NULL };
     snprintf(path_, sizeof path_, "build/dec/MAP%dL/MAP%d.BCK", track, track);
-    if (os_game() == 2) snprintf(path_, sizeof path_, "%s/MAP%d.BCK", gfxdir, track);
-    if (os_game() == 2 && (g_s2_cond == 2 || track == 7)) { }           /* no backdrop there */
-    else if (sky_load(&sk, path_) != 0)
+    if (rally) snprintf(path_, sizeof path_, "%s/MAP%d%d.BCK", gfxdir, track, g_s2_cond & 1);
+    else if (os_game() == 2) snprintf(path_, sizeof path_, "%s/MAP%d.BCK", gfxdir, track);
+    if (!(os_game() == 2 && (g_s2_cond == 2 || track == 7)) && sky_load(&sk, path_) != 0)
         fprintf(stderr, "note: no backdrop at %s\n", path_);
 
     snprintf(path_, sizeof path_, "%s/MAP%d.COL", gfxdir, track);
-    pal_load(path_);
+    if (!pal_load(path_) && rally) {
+        fprintf(stderr, "Screamer Rally: could not load palette %s\n", path_);
+        return 1;
+    }
     snprintf(path_, sizeof path_, "%s/MAP%d.MLB", gfxdir, track);
-    mlb_load(path_);
+    if (!mlb_load(path_) && rally) return 1;
     snprintf(path_, sizeof path_, "%s/MAP%d.SMG", gfxdir, track);
     {
         FILE *f = fopen(path_, "rb");
@@ -11130,17 +11275,15 @@ static int session(int argc, char **argv)
         /* Screamer 2's table has 48 rows where Screamer's has 64.  (Not `sizeof g_smg`: the array
            has 112 rows since Screamer 2's smoke, and Screamer's file was then taken for missing --
            its smoke, shadows and glass drawn as a dark half-mix, track 4's beams too.) */
-        g_have_smg = got == 64 * 256 || (os_game() == 2 && got == 48 * 256);
+        g_have_smg = got == 64 * 256 || (os_game() != 1 && got == 48 * 256);
         if (f) fclose(f);
-        if (!g_have_smg && os_game() == 2) {
-            /* SCREAMER 2's track 7 has no MAP7.SMG (and the program no name for such a file:
-               it must make the table itself -- not read).  Until then: the rows the shadow
-               uses, 32..47, as the other tracks' files have them near enough -- the palette's
-               nearest colour to 1 - 0.045 a row of each colour; the rest left as it is. */
+        if (!g_have_smg && os_game() != 1) {
+            /* Tracks without an SMG get a fallback for the shadow rows, 32..47.
+               The TRACK_DATA settings below generate the full table when present. */
             for (int row = 0; row < 64; row++)
                 for (int i = 0; i < 256; i++) {
                     const float k = row >= 32 && row < 48 ? 1.0f - 0.045f * (float)(row - 32) : 1.0f;
-                    long least = 1L << 40; int best = i;
+                    long least = LONG_MAX; int best = i;
                     for (int q = 0; q < 256 && k < 1.0f; q++) {
                         const long dr = (long)((g_pal[q] >> 16) & 255) - (long)((float)((g_pal[i] >> 16) & 255) * k),
                                    dg = (long)((g_pal[q] >> 8) & 255) - (long)((float)((g_pal[i] >> 8) & 255) * k),
@@ -11154,7 +11297,7 @@ static int session(int argc, char **argv)
         if (!g_have_smg) fprintf(stderr, "note: no blend table at %s\n", path_);
     }
 
-    if (os_game() == 2) {
+    if (os_game() != 1) {
         int td[11];
         snprintf(path_, sizeof path_, "%s/MAP%dDAT.DTR", data, track);
         if (s2_track_data(path_, td)) {
@@ -11162,13 +11305,14 @@ static int session(int argc, char **argv)
             if (g_detail != 3 && !getenv("OS_DRAWDIST")) {
                 g_far_z = (float)(int)((float)-td[0] * (g_detail == 2 ? 1.0f : 0.8f));
                 g_drawdist = g_far_z * 1.2f > DRAWDIST_ORIGINAL ? g_far_z * 1.2f : DRAWDIST_ORIGINAL;   /* (the port's: pieces looked at) */
-                printf("Screamer 2 track %d: drawn to a depth of %.0f\n", track, g_far_z);
+                printf("Track %d: drawn to a depth of %.0f\n", track, g_far_z);
             }
             g_ground_colour = g_s2_cond == 0 ? td[4] & 255 : g_s2_cond == 1 ? 0 : 0x13;
             if (!getenv("OS_S2SMGFILE")) { s2_blend_make(td + 5, td + 8); g_have_smg = 1; }   /* (the test switch: the file's table, as before) */
         }
         g_fade_on = 0;
-        if (track != 7 && (g_s2_cond == 2 || (g_s2_cond == 1 && track != 4))) {
+        if ((rally && g_s2_cond != 0) ||
+            (os_game() == 2 && track != 7 && (g_s2_cond == 2 || (g_s2_cond == 1 && track != 4)))) {
             snprintf(path_, sizeof path_, "%s/DEPTH%d.DPT", gfxdir, g_s2_cond == 2 ? 2 : 1);
             FILE *f = fopen(path_, "rb");
             g_fade_on = f && fread(g_dpt, 1, sizeof g_dpt, f) == sizeof g_dpt && !getenv("OS_NOFADE");
@@ -11180,7 +11324,11 @@ static int session(int argc, char **argv)
     }
 
     static scene sc;
-    int nobj = scene_load(&sc, gfxdir, track);
+    int nobj = scene_load(&sc, gfxdir, track, detail_suffix);
+    if (rally && (!nobj || !g_nmat)) {
+        fprintf(stderr, "Screamer Rally: could not load track %d from %s\n", track, gfxdir);
+        return 1;
+    }
     g_scene = (nobj && g_layer != 2) ? &sc : NULL;
     /* THE REVERSED TRACKS (option bit 8 of 0x1d270).  All the game does:
        the track's data comes from DATA\MAPnI.DAT instead of MAPn.DAT
@@ -11192,19 +11340,35 @@ static int session(int argc, char **argv)
         for (int i = 0; i < sc.ndir; i++) sc.dir[i].angle += (float)M_PI;
     if (os_game() == 2 && g_scene) path_from_road(r, &sc);
     path_drape(r);
-    if (g_scene && !getenv("OS_NOCARS") && os_game() != 2) cars_load(gfxdir);
-    if (g_scene && !getenv("OS_NOCARS") && os_game() == 2 && !getenv("OS_S2PHYS")) { s2_race_begin(track, gfxdir); s2_race_show(1.0f); }
-    if (g_scene && os_game() == 2 && getenv("OS_S2PHYS")) {
+    if (g_scene && !getenv("OS_NOCARS")) {
+        if (os_game() == 1) cars_load(gfxdir);
+        else if (!getenv("OS_S2PHYS")) {
+            if (rally && shot && !getenv("OS_S2RUN")) rally_preview_car(r);
+            else if (s2_race_begin(track, gfxdir)) s2_race_show(1.0f);
+            else if (rally) {
+                fprintf(stderr, "Screamer Rally: could not start the race on track %d\n", track);
+                return 1;
+            } else fprintf(stderr, "screamer 2: the race did not start\n");
+        }
+    }
+    if (g_scene && os_game() != 1 && getenv("OS_S2PHYS")) {
         /* a test of the game's own car routines: a car on the grid, the accelerator down
            (OS_S2KEYS: letters A B L R), OS_S2PHYS frames of s2_step() (OS_S2STEP=<seconds> another); a line every 25 */
-        static const int team[4] = { 0, 1, 2, 3 };
+        int team[4] = { 0, 1, 2, 3 };
         int model[4] = { 1, 2, 3, 0 };
         if (getenv("OS_CAR")) { model[0] = (atoi(getenv("OS_CAR")) % 5 + 5) % 5; for (int t = 1; t < 4; t++) model[t] = (model[0] + t) % 4; }
         const char *keys = getenv("OS_S2KEYS") ? getenv("OS_S2KEYS") : "A";
         const int frames = atoi(getenv("OS_S2PHYS"));
         const int ncars = getenv("OS_S2CARS") ? atoi(getenv("OS_S2CARS")) : 1;
         if (getenv("OS_DIFF")) s2_level = atoi(getenv("OS_DIFF")) < 0 ? 0 : atoi(getenv("OS_DIFF")) > 2 ? 2 : atoi(getenv("OS_DIFF"));   /* 0 pro, 1 normal, 2 rookie (the port starts in rookie) */
-        if (!s2_race_start(track, g_s2_cond, ncars, team, model)) { fprintf(stderr, "screamer 2: the race did not start\n"); return 1; }
+        if (rally) {
+            const int selected = getenv("OS_CAR") ? model[0] : 0;
+            for (int i = 0; i < 4; i++) { team[i] = 0; model[i] = (selected + i) % 5; }
+        }
+        if (ncars < 1 || ncars > S2_CARS || !s2_race_start(track, g_s2_cond, ncars, team, model)) {
+            fprintf(stderr, "Could not start the race simulation\n");
+            return 1;
+        }
         if (getenv("OS_S2AT")) { int x = 0, y = 0; float h = 0; sscanf(getenv("OS_S2AT"), "%d,%d,%f", &x, &y, &h); s2_put(0, x, y, h); }   /* a test: the car put somewhere, facing h */
         if (getenv("OS_S2AIR")) {                    /* a test: "height,speed,gap,turn": car 0 in the air, car 1 behind it
                                                         by `gap`, turned by `turn`, thrown at it at `speed` units a second */
@@ -11345,7 +11509,7 @@ static int session(int argc, char **argv)
     /* SCREAMER 2's lens is wider: 112 where Screamer's is 128 -- measured, not read: the port's
        picture of the very state of one of the original's (tools/s2replay.py's script, the same
        camera to the unit) was 1 / 0.871 the size about the same eye line (NOTES2 S2-5y) */
-    g_focal_x = (getenv("OS_FOCAL") ? (float)atof(getenv("OS_FOCAL")) : os_game() == 2 ? 112.0f : GAME_FOCAL) * (float)g_s;
+    g_focal_x = (getenv("OS_FOCAL") ? (float)atof(getenv("OS_FOCAL")) : os_game() != 1 ? 112.0f : GAME_FOCAL) * (float)g_s;
     g_focal_y = g_focal_x / (float)g_yd;
 #ifdef MISTER_HYBRID
     g_in_race = 1;
@@ -11634,6 +11798,7 @@ static int session(int argc, char **argv)
                     x += w + 8; if (hh > tall) tall = hh;
                 }
             }
+            else if (rally) rally_hud_draw(0);
             else s2_hud_draw(10.0f);                  /* (long enough for the dial to have settled) */
         }
         if (getenv("OS_INSPECT")) describe_under_crosshair();
@@ -11647,7 +11812,20 @@ static int session(int argc, char **argv)
     SDL_Texture *tex = sys_texture(FB_W, FB_H);
     (void)tex;
 
-    if (os_once(3))
+    if (rally && g_s2_on && os_once(3))
+        printf("\nSCREAMER RALLY\n"
+               "  %s / %s   accelerate / brake      %s / %s   steer\n"
+               "  %s / %s   gear up / down (manual cars); A / Z too\n"
+               "  C / F1-F4   camera     M / R   mirror     P / Pause   pause     Esc   exit\n"
+               "  Controller   stick or d-pad, triggers or A / B, shoulders to shift,\n"
+               "               Y for camera, START to pause, BACK to exit\n",
+               controls_key_name(0), controls_key_name(1), controls_key_name(2), controls_key_name(3),
+               controls_key_name(4), controls_key_name(5));
+    if (rally && !g_s2_on) {
+        g_dev = 1;
+        printf("\nScreamer Rally track preview. ESC exits.\n");
+    }
+    if (!rally && os_once(3))
         printf("\nCONTROLS\n"
                "  %s / %s   accelerate / brake      %s / %s  steer\n"
                "  %s / %s   gear up / down (manual cars); A / Z too\n"
@@ -11663,7 +11841,8 @@ static int session(int argc, char **argv)
         printf("SCREAMER 2\n"
                "  M (or R)        the mirror\n"
                "  in a replay:    F9 the trackside cameras, F11 the next car, ESC its end\n\n");
-    if (g_dev && os_once(4))
+    if (rally && !g_s2_on) printf("  1 ride, 2 walk, 3 fly, [ / ] along the route, F12 screenshot\n");
+    if (g_dev && !rally && os_once(4))
         printf("DEVELOPER KEYS (-d)\n"
                "  TAB           change mode:  DRIVE -> RIDE -> WALK -> FLY   (4 / 1 / 2 / 3)\n"
                "  RIDE   UP / DOWN faster / slower, P pause     WALK / FLY   W A S D, SHIFT, CTRL, SPACE, E / Q\n"
@@ -11701,7 +11880,7 @@ static int session(int argc, char **argv)
     /* a record's replay, chosen in VIEW RECORDS (0x291f7): the race is set up
        as it was and run from the file; when it runs out, back to the menu */
     if (g_intro) intro_init(data, track);
-    if (!g_intro && getenv("OS_REPLAYFILE") && replay_read(getenv("OS_REPLAYFILE"))) {
+    if (!rally && !g_intro && getenv("OS_REPLAYFILE") && replay_read(getenv("OS_REPLAYFILE"))) {
         g_rpl_file = 1; g_replay = 1; g_rpl_view = -1;
         race_restart(r);
     }
@@ -11765,14 +11944,15 @@ static int session(int argc, char **argv)
            pause screen, a replay or once it is over.  (It was the menus' all along: X and Y did
            nothing, Menu Back paused -- on Circle, the accelerate button too; Danik, 2026-10-17.) */
         {
-            const int s2_driving = g_s2_on && !(s2_mode & 0x80) && !g_s2_pz.on && !s2_replaying() && !g_s2_end_t;
+            const int s2_driving = g_s2_on && !(s2_mode & 0x80) && !g_s2_pz.on && !s2_replaying() && !g_s2_end_t && (!rally || (!paused && !s2_player_done()));
             controls_menu_mode((g_s2_on ? !s2_driving : mode != DRIVE) || g_dialog || g_replay || g_intro || g_cd.on || g_finished || g_game_over);
             /* START pauses a race and resumes it, in both games (Danik, 2026-10-17): the game's pause
                screen -- Screamer 2's, Screamer 1's CD player (its P, over the still race) -- and out of
                it again wherever its cursor is.  SELECT does not pause: in Screamer 2's race it does
                nothing, in Screamer 1's it asks whether to leave (ESC) */
             const int s1_racing = !g_s2_on && mode == DRIVE && !g_dialog && !g_replay && !g_intro && !g_finished && !g_game_over;
-            if (g_s2_on && (s2_driving || g_s2_pz.on)) controls_start_back(SDLK_PAUSE, s2_driving ? 0 : SDLK_ESCAPE);
+            if (rally && g_s2_on) controls_start_back(SDLK_PAUSE, SDLK_ESCAPE);
+            else if (g_s2_on && (s2_driving || g_s2_pz.on)) controls_start_back(SDLK_PAUSE, s2_driving ? 0 : SDLK_ESCAPE);
             else if (s1_racing || (!g_s2_on && g_cd.on)) controls_start_back(SDLK_PAUSE, SDLK_ESCAPE);
             else controls_start_back(SDLK_RETURN, SDLK_ESCAPE);
         }
@@ -11839,6 +12019,7 @@ static int session(int argc, char **argv)
                 if (mouse) { mouse = 0; SDL_SetRelativeMouseMode(SDL_FALSE); }
                 else if (g_replay) g_rpl_at = g_rpl_n;                /* skip the replay */
                 else if (g_s2_on && s2_replaying()) { if (!g_s2_end_t) s2_replay_stop(); }     /* (Screamer 2's: 0x2d7c0, the rest not run) */
+                else if (rally && g_s2_on) running = 0;
                 else if (g_s2_on) { if (!s2_player_done() && !g_s2_end_t) s2_pause_open(); }  /* (0x2d7c0: the pause screen; nothing once the car has finished) */
                 /* 0x1fe86: leaving a race is answered with PLAY AGAIN? over the
                    darkened picture, in every mode but the network game -- the
@@ -11864,7 +12045,11 @@ static int session(int argc, char **argv)
             case SDLK_BACKSPACE:
                 if (mode == DRIVE && !g_replay) g_reset_key = 1;     /* done in the next step, so the replay has it */
                 break;
+            case SDLK_KP_ENTER:
+                if (!rally) break;
+                /* fall through */
             case SDLK_RETURN:
+                if (rally && g_s2_on && s2_player_done()) { s2_race_again(); running = 0; break; }
                 /* in the championship a race is run once: ENTER leaves it when it is over */
                 if (g_dialog) {                  /* YES: the race again.  NO: leave */
                     if (g_dialog_sel == 0) {
@@ -11882,11 +12067,21 @@ static int session(int argc, char **argv)
                    (Danik, 2026-10-09; 0x21048 only counts them down). */
                 break;
             case SDLK_p:
-                if (mode == DRIVE && !g_dialog && !g_replay) cd_open();     /* 0x211d0 */
-                else paused = !paused;
-                break;
+                if (!(rally && g_s2_on)) {
+                    if (mode == DRIVE && !g_dialog && !g_replay) cd_open();     /* 0x211d0 */
+                    else paused = !paused;
+                    break;
+                }
+                /* fall through */
             case SDLK_PAUSE:                     /* (START, and the keyboard's Pause: the game's pause screen) */
-                if (g_s2_on) { if (!(s2_mode & 0x80) && !s2_replaying() && !s2_player_done() && !g_s2_end_t) s2_pause_open(); }
+                if (rally && g_s2_on) {
+                    if (s2_player_done()) { s2_race_again(); running = 0; }
+                    else {
+                        paused = !paused;
+                        s2_sound_pause(paused ? 1.0f : 0.0f, paused);
+                    }
+                }
+                else if (g_s2_on) { if (!(s2_mode & 0x80) && !s2_replaying() && !s2_player_done() && !g_s2_end_t) s2_pause_open(); }
                 else if (mode == DRIVE && !g_dialog && !g_replay && !g_finished && !g_game_over) cd_open();
                 break;
             case SDLK_SPACE: jump = 1; break;
@@ -12326,8 +12521,10 @@ static int session(int argc, char **argv)
             hud_draw(!g_swoop.on && !(g_finished || g_game_over));
         else if (mode == RIDE && g_s2_on && (s2_mode & 0x80))
             { s2_attract_draw(paused ? 0.0f : dt); if (g_s2_att.end == 2) running = 0; }   /* (the attract race: its own screen, 0x37ea9) */
-        else if (mode == RIDE && g_s2_on && !overhead && !getenv("OS_NOHUD"))
-            s2_hud_draw(paused || g_s2_pz.on ? 0.0f : dt);
+        else if (mode == RIDE && g_s2_on && !overhead && !getenv("OS_NOHUD")) {
+            if (rally) rally_hud_draw(paused);
+            else s2_hud_draw(paused || g_s2_pz.on ? 0.0f : dt);
+        }
         if (g_s2_pz.on) s2_pause_draw(dt);
         if (g_dialog) { static int dtick; dialog_draw(dtick++); }
         if (getenv("OS_CDTEST") && !g_cd.on && g_race_clock > 7.0f) {      /* a test: open it, cursor on button n */
@@ -12448,7 +12645,7 @@ static int session(int argc, char **argv)
         c->nres = s2_results(c->res);
         c->report = 1;
     }
-    if (records_ok) records_enter(track);        /* 0x2a1a8, 0x28f42 */
+    if (!rally && records_ok) records_enter(track);        /* 0x2a1a8, 0x28f42 */
     if (!g_window_closed && !g_intro && !getenv("OS_DRIVE_DEMO") && !getenv("OS_DEMO") && !shot) {      /* 0x21d8c */
         Uint32 t0 = SDL_GetTicks();
         {
@@ -12472,7 +12669,7 @@ static int session(int argc, char **argv)
     /* (the window stays for the next part) */
     snd_close();
     /* started from the menu and left with ESC (not by closing the window): back to it */
-    if (getenv("OS_FROM_MENU") && !g_window_closed && !getenv("OS_DRIVE_DEMO") && !getenv("OS_DEMO")) {
+    if (!rally && getenv("OS_FROM_MENU") && !g_window_closed && !getenv("OS_DRIVE_DEMO") && !getenv("OS_DEMO")) {
         unsetenv("OS_FROM_MENU");
         unsetenv("OS_INTRO");
         if (os_game() != 2) unsetenv("OS_CAR");      /* (Screamer 2's menu keeps what was chosen in these) */

@@ -136,16 +136,13 @@ static int read_mmp(scene *sc, const char *path)
  * miniature, so the same parser handles them.  Kept static: 192 meshes are a
  * few MB, which has no business on the stack.
  */
-static int load_unr(mesh **out, const char *gfxdir, int track, int *count)
+static int load_unr(mesh **out, const char *path, int *count)
 {
     static mesh   *unr_mesh;            /* one per object of the file: allocated, a track has what it has */
     static unr     u;
-    char path[512];
-
     *out = NULL;
     *count = 0;
 
-    snprintf(path, sizeof path, "%s/MAP%d.UNR", gfxdir, track);
     if (unr_load(&u, path) != 0) {
         fprintf(stderr, "scene: no UNR at %s\n", path);
         return 0;
@@ -168,17 +165,18 @@ static int load_unr(mesh **out, const char *gfxdir, int track, int *count)
     return ok;
 }
 
-int scene_load(scene *sc, const char *gfxdir, int track)
+int scene_load(scene *sc, const char *gfxdir, int track, const char *detail_suffix)
 {
     char path[512];
     memset(sc, 0, sizeof *sc);
 
     mesh *unr_mesh = NULL;
     int nunr_total = 0;
-    int nunr = load_unr(&unr_mesh, gfxdir, track, &nunr_total);
+    snprintf(path, sizeof path, "%s/MAP%d%s.UNR", gfxdir, track, detail_suffix);
+    int nunr = load_unr(&unr_mesh, path, &nunr_total);
     if (nunr == 0) return 0;
 
-    snprintf(path, sizeof path, "%s/MAP%d.MMP", gfxdir, track);
+    snprintf(path, sizeof path, "%s/MAP%d%s.MMP", gfxdir, track, detail_suffix);
     sc->count = read_mmp(sc, path);
 
     int placed = 0;

@@ -57,7 +57,7 @@ typedef struct {
     void  *slot[16];
     /* the game's own containers, read as they are (see packed_open) */
     int    packed;                      /* the data directory is a copy of the GAME, with its DATA and GFX folders */
-    int    game;                        /* 1 = Screamer, 2 = Screamer 2 */
+    int    game;                        /* 1 = Screamer, 2 = Screamer 2, 3 = Screamer Rally */
     int    both;                        /* both games were found and none was asked for */
     char   other[800];                  /* (then the other game's folder: os_select_game) */
     char   dir_data[800], dir_gfx[800], dir_anims[800];
@@ -343,13 +343,23 @@ static int pack_whole(const char *path, int *files)
     return ok;
 }
 
-/* the game itself (its DATA and GFX folders, whatever their letters' case), or files unpacked
-   from it? */
+static const char *const game_name[] = { NULL, "Screamer", "Screamer 2", "Screamer Rally" };
+static const char *const game_suffix[] = { NULL, "", "2", "rally" };
+
+/* Resolve the archive folders, allowing a flat archive directory for Rally. */
 static void game_dirs(void)
 {
     K->packed = ci_find(K->data, "DATA", K->dir_data, sizeof K->dir_data)
              && ci_find(K->data, "GFX", K->dir_gfx, sizeof K->dir_gfx)
              && is_dir(K->dir_data) && is_dir(K->dir_gfx);
+    if (K->game == 3 && !K->packed) {
+        char path[1024];
+        if (ci_find(K->data, "MAP1.DAT", path, sizeof path) || ci_find(K->data, "MAP11.DAT", path, sizeof path)) {
+            snprintf(K->dir_data, sizeof K->dir_data, "%s", K->data);
+            snprintf(K->dir_gfx, sizeof K->dir_gfx, "%s", K->data);
+            K->packed = 1;
+        }
+    }
     if (!K->packed || !ci_find(K->data, "ANIMS", K->dir_anims, sizeof K->dir_anims) || !is_dir(K->dir_anims)) K->dir_anims[0] = 0;
 }
 
@@ -386,6 +396,11 @@ static const char *const there2[] = { "CARS111", "CARS211", "CARS311", "CARS411"
                                       "ENVP501", "ENVP601", "ENVP611", "ENVP701", "LOGO1", "MAPS1", "PLATES1", NULL };
 static const char *const anims2[] = { "SCENE011", "SCENE021", "SCENE031", "SCENE041", "SCCAR11", "SCCAR21", "SCCAR31", "SCCAR41", NULL };
 static const char *const high2[] = { "MAP1H01", "MAP2H01", "MAP3H01", "MAP4H01", "MAP5H01", "MAP6H01", "MAP7H01", NULL };
+/* Rally keeps both detail variants in the same 256-colour GFX archive.
+   The track tables and splines are in DATA. */
+static const char *const data3[] = { "MAP1", "MAP2", "MAP3", "MAP4", "MAP5", "MAP6", "MAP7", NULL };
+static const char *const gfx3[] = { "MAP11", "MAP21", "MAP31", "MAP41", "MAP51", "MAP61", "MAP71", NULL };
+static const char *const *const sets3[] = { data3, gfx3, none, none, none };
 /* the sets: their folder; read through (1) or only looked for (0); 4 the optional one */
 static const char *const folder[] = { "DATA", "GFX", "GFX", "ANIMS", "GFX" };
 static const int whole[] = { 1, 1, 0, 0, 1 };
@@ -437,10 +452,10 @@ static void game_check(void)
 #endif
     int files = 0, nbad = 0, hi = 1, packs = 0;
     printf("OpenScreamer %s\n", OS_VERSION);
-    printf("Checking %s data in %s ... ", K->game == 2 ? "Screamer 2" : "Screamer", K->data);
+    printf("Checking %s data in %s ... ", game_name[K->game], K->data);
     fflush(stdout);
     for (int set = 0; set < 5; set++) {             /* DATA, GFX, more GFX, ANIMS, the optional high-resolution files */
-        const char *const *list = (K->game == 2 ? sets2 : sets1)[set];
+        const char *const *list = (K->game == 3 ? sets3 : K->game == 2 ? sets2 : sets1)[set];
         const char *dir = set == 0 ? K->dir_data : set == 3 ? K->dir_anims : K->dir_gfx;
         if (K->packed && !dir[0] && list[0]) {      /* no ANIMS folder at all: said once, not file by file */
             size_t at = strlen(bad);
@@ -484,19 +499,20 @@ static void game_check(void)
             char text[400], rest[24] = "";
             if (more) snprintf(rest, sizeof rest, " and %d more", more);
             snprintf(text, sizeof text, "%s's files in %s/ are missing or damaged: %s%s. Copy the game's whole folder again.",
-                     K->game == 2 ? "Screamer 2" : "Screamer", mister_game_path(K->data), names, rest);
+                     game_name[K->game], mister_game_path(K->data), names, rest);
             mister_fatal(text);
         }
 #endif
         fprintf(stderr, "openscreamer: %d of the game's files cannot be used:%s\n"
                         "Say where a complete copy of the game is with -data DIR (the folder that holds its\n"
-                        "DATA and GFX folders), or put it next to the program as \"%s\".\n", nbad, bad,
-                        K->game == 2 ? "screamer2" : "screamer");
+                        "DATA and GFX folders), or put it next to the program as \"screamer%s\".\n", nbad, bad,
+                        game_suffix[K->game]);
 #ifdef _WIN32
         {
             char text[2600];
-            snprintf(text, sizeof text, "%d of the game's files are missing or damaged:%.1800s\n\nPut a complete copy of the "
-                     "original Screamer (the folder that holds DATA and GFX) next to openscreamer.exe, named \"screamer\".", nbad, bad);
+            snprintf(text, sizeof text, "%d of the game's files are missing or damaged:%.1800s\n\nPut a complete copy of "
+                     "%s (the folder that holds DATA and GFX) next to openscreamer.exe as \"screamer%s\".",
+                     nbad, bad, game_name[K->game], game_suffix[K->game]);
             win_fatal(text);
         }
 #endif
@@ -532,9 +548,9 @@ static void os_help(const char *me)
 "  -data DIR      your copy of the game: the folder that holds its DATA and GFX folders\n"
 "                 default: $OPENSCREAMER_DATA, ./screamer, <program>/screamer\n"
 "                 (a folder of files already unpacked with tools/extract.sh works too)\n"
-"  -game N        1 = Screamer, 2 = Screamer 2.  Default: the one whose files are found\n"
-"                 (./screamer, ./screamer2); both found: a first page chooses (the last\n"
-"                 choice lit); -data DIR names either game's folder\n"
+"  -game N        1 = Screamer, 2 = Screamer 2, 3 = Screamer Rally.\n"
+"                 Put the game in ./screamer, ./screamer2, or ./screamerrally,\n"
+"                 or select its folder with -data DIR. OS_TRACK=1..7 selects a Rally track.\n"
 "  -res low|high  320 x 200 or 640 x 400 for this run (Screamer 2's high is STARTH.EXE's);\n"
 "                 the one kept is RESOLUTION in Screamer's OPTIONS or Screamer 2's GAME\n"
 "                 SETTINGS, in openscreamer.cfg\n"
@@ -625,11 +641,10 @@ static void win_fatal(const char *text)
 }
 #endif
 
-/* which game a data directory holds: Screamer 2's tracks are MAP1L01 (track, resolution,
-   look, colours), Screamer's MAP1L.  0 = neither */
+/* Look for the first track's archive, or the extracted graphics directory. */
 static int which_game(const char *dir)
 {
-    char gfx[800], path[1024];
+    char gfx[800], data[800], path[1024];
     if (!is_dir(dir)) return 0;
     if (ci_find(dir, "GFX", gfx, sizeof gfx) && is_dir(gfx)) {
         if (ci_find(gfx, "MAP1L01.DAT", path, sizeof path)) return 2;
@@ -637,6 +652,9 @@ static int which_game(const char *dir)
     }
     if (ci_find(dir, "MAP1L01", path, sizeof path) && is_dir(path)) return 2;
     if (ci_find(dir, "MAP1L", path, sizeof path) && is_dir(path)) return 1;
+    if (ci_find(dir, "MAP1.DAT", path, sizeof path) && !is_dir(path)) return 3;
+    if (ci_find(dir, "DATA", data, sizeof data) && ci_find(data, "MAP1.DAT", path, sizeof path) && !is_dir(path)) return 3;
+    if (ci_find(dir, "MAP11", path, sizeof path) && is_dir(path)) return 3;
     return 0;
 }
 
@@ -679,7 +697,7 @@ void os_init(int argc, char **argv)
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) { exe[n] = 0; char *s = strrchr(exe, '/'); if (s) *s = 0; } else strcpy(exe, ".");
 #endif
-    if (game != 1 && game != 2) game = 0;
+    if (game < 1 || game > 3) game = 0;
 #ifdef MISTER_HYBRID
     /* MISTER: the game is the core's menu entry's, or the one picked from the core's list of
        those found (mister.c); there is no first page choosing it */
@@ -694,21 +712,29 @@ void os_init(int argc, char **argv)
         snprintf(K->data, sizeof K->data, "%s", data);
         if (!game) game = which_game(K->data);
     } else {
-        /* a copy of the game first, then files already unpacked; Screamer 2's are
-           the same places with a 2 at the end of the name */
+        /* Look beside the executable and in the working directory for each game's data. */
         static const char *const where[7] = { "screamer%s", "%s/screamer%s", "%s/../../screamer%s", "build/dec%s",
                                               "%s/data%s", "%s/../../build/dec%s", "data%s" };
-        char found[3][700] = { "", "", "" };
-        for (int g = 1; g <= 2; g++)
+        char found[4][700] = { 0 };
+        for (int g = 1; g <= 3; g++)
             for (int i = 0; i < 7 && !found[g][0]; i++) {
                 char cand[700];
-                if (where[i][0] == '%' && where[i][1] == 's' && where[i][2] == '/') snprintf(cand, sizeof cand, where[i], exe, g == 2 ? "2" : "");
-                else snprintf(cand, sizeof cand, where[i], g == 2 ? "2" : "");
-                if (is_dir(cand) && which_game(cand) == g) snprintf(found[g], 700, "%s", cand);
+                if (where[i][0] == '%' && where[i][1] == 's' && where[i][2] == '/') snprintf(cand, sizeof cand, where[i], exe, game_suffix[g]);
+                else snprintf(cand, sizeof cand, where[i], game_suffix[g]);
+                if (g == 3 && i < 3 && !is_dir(cand) && strlen(cand) >= strlen(game_suffix[g])) {
+                    /* Also accept the mixed-case spelling on case-sensitive filesystems. */
+                    const size_t suffix = strlen(cand) - strlen(game_suffix[g]);
+                    cand[suffix] = 'R';
+                }
+                if (which_game(cand) == g) snprintf(found[g], 700, "%s", cand);
             }
         /* no -game: the one that is there; both there: Screamer (the choice between them is the menu's) */
-        if (!game) { K->both = found[1][0] && found[2][0]; game = found[1][0] || !found[2][0] ? 1 : 2; }
-        snprintf(K->data, sizeof K->data, "%.700s", found[game][0] ? found[game] : game == 2 ? "screamer2" : "screamer");
+        if (!game) {
+            K->both = found[1][0] && found[2][0];
+            game = found[1][0] ? 1 : found[2][0] ? 2 : found[3][0] ? 3 : 1;
+        }
+        if (found[game][0]) snprintf(K->data, sizeof K->data, "%s", found[game]);
+        else snprintf(K->data, sizeof K->data, "screamer%s", game_suffix[game]);
         if (K->both) snprintf(K->other, sizeof K->other, "%.700s", found[3 - game]);
     }
     K->game = game ? game : 1;
@@ -746,11 +772,14 @@ void os_init(int argc, char **argv)
         printf("Checking game data ... FAILED\n");
         fflush(stdout);
         fprintf(stderr, "openscreamer: no game at \"%s\".\n"
-                        "Say where your copy of Screamer is with -data DIR (the folder that holds its DATA and\n"
-                        "GFX folders), or put it next to the program as \"screamer\".\n", K->data);
+                        "Use -data DIR to locate %s (the folder holding DATA and GFX),\n"
+                        "or put it next to the program as \"screamer%s\".\n",
+                        K->data, game_name[K->game], game_suffix[K->game]);
 #ifdef _WIN32
-        win_fatal("The game was not found.\n\nOpenScreamer needs a copy of the original Screamer: put the game's folder "
-                  "(the one that holds DATA and GFX) next to openscreamer.exe, named \"screamer\".");
+        char message[256];
+        snprintf(message, sizeof message, "Put your copy of %s (the folder holding DATA and GFX) next to "
+                 "openscreamer.exe as \"screamer%s\", or locate it with -data DIR.", game_name[K->game], game_suffix[K->game]);
+        win_fatal(message);
 #endif
         exit(1);
     }

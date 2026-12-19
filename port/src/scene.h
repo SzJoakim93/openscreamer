@@ -168,6 +168,6 @@ typedef struct {
 } scene;
 
 /* `gfxdir` holds MAPn.MMP and MAPn.UNR.  Returns the number of records. */
-int scene_load(scene *sc, const char *gfxdir, int track);
+int scene_load(scene *sc, const char *gfxdir, int track, const char *detail_suffix);
 
 #endif /* SCREAMER_SCENE_H */
